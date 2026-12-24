@@ -277,6 +277,7 @@ const routeUserByRole = async (role, username) => {
 
         welcomeMessage.textContent = `Welcome, ${username}! 🚀`;
         customerPanel.style.display = 'block';
+        await renderConnectionStatus();
         
         // --- BAĞLANTI KONTROLÜ VE HOŞ GELDİN UYARISI ---
         try {
@@ -310,9 +311,7 @@ const routeUserByRole = async (role, username) => {
         // ----------------------------------------------
 
         // Durumları ve sağlık kontrolünü çalıştır
-        renderConnectionStatus().then(() => {
-            runSystemHealthCheck();
-        });
+        runSystemHealthCheck();
         
         fetchAndRenderPlatforms();
 
@@ -924,6 +923,10 @@ const setupSelectAllLogic = () => {
 const getLateStatusSnapshot = async () => {
     const headers = getAuthHeaders(); 
     if (!headers) throw new Error("JWT missing for status check.");
+    const profileId = typeof state.lateProfileId === 'string' ? state.lateProfileId.trim() : '';
+    if (!/^[a-f0-9]{24}$/i.test(profileId)) {
+        throw new Error("Social media profile is not ready. Please refresh the page.");
+    }
 
     const response = await fetch(LATE_POLLING_URL, { 
         method: 'POST', 
@@ -931,7 +934,7 @@ const getLateStatusSnapshot = async () => {
             'Content-Type': 'application/json',
             ...headers
         },
-        body: JSON.stringify({ lateProfileId: state.lateProfileId }) 
+        body: JSON.stringify({ lateProfileId: profileId }) 
     });
 
     if (!response.ok) {
