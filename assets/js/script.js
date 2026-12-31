@@ -47,7 +47,8 @@ let state = {
     selectedPosts: [],
     businessId: null, // NocoDB Business Profile ID'si (Girişten sonra ayarlanacak)
     userPackage: null, // Kullanıcının paket ID'si (planId)
-    lateProfileId: null // Late'in verdiği Profil ID'si (Status Çekmeden sonra ayarlanacak)
+    lateProfileId: null, // Late'in verdiği Profil ID'si (Status Çekmeden sonra ayarlanacak)
+    latePlatformIds: {} // Business Profile'da kaydedilmiş platform hesapları
 };
 
 // Element variables (Aynı kalıyor)
@@ -277,6 +278,8 @@ const routeUserByRole = async (role, username) => {
 
         welcomeMessage.textContent = `Welcome, ${username}! 🚀`;
         customerPanel.style.display = 'block';
+        state.lateProfileId = null;
+        state.latePlatformIds = {};
         await renderConnectionStatus();
         
         // --- BAĞLANTI KONTROLÜ VE HOŞ GELDİN UYARISI ---
@@ -284,8 +287,9 @@ const routeUserByRole = async (role, username) => {
             const statusData = await getLateStatusSnapshot();
             const data = Array.isArray(statusData) ? statusData[0] : statusData;
             
-            // Eğer hiç hesap bağlı değilse (platforms boşsa veya hiç connected yoksa)
-            const hasConnections = data.platforms && Object.values(data.platforms).some(p => p.status === 'connected');
+            // Polling proxy Zernio'nun accounts dizisini döndürüyor.
+            if (!Array.isArray(data?.accounts)) throw new Error('Invalid accounts snapshot.');
+            const hasConnections = data.accounts.length > 0;
             
             // Varsa eski uyarıyı temizle
             const oldNotice = document.querySelector('.onboarding-notice');
@@ -346,7 +350,7 @@ const runSystemHealthCheck = async () => {
     const token = localStorage.getItem('jwtToken');
     
     // lateProfileId'nin state içinde olduğundan emin olalım
-    if (!state.lateProfileId || !alertBar || !token) return;
+    if (!/^[a-f0-9]{24}$/i.test(state.lateProfileId ?? '') || !alertBar || !token) return;
 
     try {
         const response = await fetch('https://ops.synqbrand.com/webhook/late-system-health-check', {
@@ -362,11 +366,13 @@ const runSystemHealthCheck = async () => {
         
         const data = await response.json();
 
-        // Eğer n8n'den hasIssues: true gelirse barı göster
-        if (data.hasIssues && data.failedPlatforms.length > 0) {
-            const platformNames = data.failedPlatforms.join(', ');
+        const accounts = extractLateAccounts(data);
+        const failedPlatforms = [...new Set(accounts.map(acc => acc.platform))]
+            .filter(platform => getPlatformConnectionState(accounts, platform, state.latePlatformIds?.[platform]) === 'reconnect');
+        if (failedPlatforms.length > 0) {
+            const platformNames = failedPlatforms.map(platform => platform.toUpperCase()).join(', ');
             // Linke tıklandığında sadece sayfayı açan fonksiyonu tetikler
-alertBar.innerHTML = `⚠️ <strong>Action Required:</strong> Your connection to <strong>${platformNames}</strong> has expired. 
+alertBar.innerHTML = `⚠️ <strong>Action Required:</strong> Your connection to <strong>${platformNames}</strong> needs to be renewed. 
                       Please use the <strong>Social Media Connections</strong> button below to reconnect.`;
             
             alertBar.style.display = 'block';
@@ -1060,6 +1066,26 @@ const initiateLateConnection = async (platform) => {
     }
 };
 
+// Use Zernio's explicit status flags; tokenExpiresAt is informational only.
+const getPlatformConnectionState = (accounts, platform, savedId) => {
+    const matches = accounts.filter(acc => acc.platform === platform);
+    if (matches.length === 0) return 'disconnected';
+    const selected = savedId
+        ? matches.find(acc => acc._id === savedId)
+        : (matches.length === 1 ? matches[0] : null);
+    if (!selected) return 'unknown';
+    if (selected.needsReconnection === true || selected.isActive === false) return 'reconnect';
+    if (selected.isActive === true && selected.needsReconnection !== true) return 'connected';
+    return 'unknown';
+};
+
+const extractLateAccounts = (payload) => {
+    if (Array.isArray(payload?.accounts)) return payload.accounts;
+    if (Array.isArray(payload) && Array.isArray(payload[0]?.accounts)) return payload[0].accounts;
+    if (Array.isArray(payload) && payload.every(acc => typeof acc?.platform === 'string')) return payload;
+    throw new Error('Invalid accounts response.');
+};
+
 const renderConnectionStatus = async () => {
     document.querySelectorAll('.connection-status-text').forEach(el => {
         el.textContent = 'Checking...';
@@ -1071,26 +1097,20 @@ const renderConnectionStatus = async () => {
 
     try {
         const response = await fetch(LATE_GET_STATUS_URL, { method: 'GET', headers: headers });
-        const rawData = await response.json(); 
-        const data = Array.isArray(rawData) ? rawData[0] : rawData; 
-        state.lateProfileId = data.lateProfileId; 
+        if (!response.ok) throw new Error('Connection status request failed.');
+        const rawData = await response.json();
+        const data = Array.isArray(rawData) ? rawData[0] : rawData;
+        state.lateProfileId = typeof data?.lateProfileId === 'string' ? data.lateProfileId.trim() : null;
+        state.latePlatformIds = Object.fromEntries(Object.entries(data?.platforms ?? {}).map(([platform, value]) => [platform, value?.id]));
+        if (!/^[a-f0-9]{24}$/i.test(state.lateProfileId ?? '')) throw new Error('Social media profile is not ready.'); 
 
         const healthResponse = await fetch('https://ops.synqbrand.com/webhook/late-system-health-check', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ...headers },
             body: JSON.stringify({ lateProfileId: state.lateProfileId })
         });
-        const healthRawData = await healthResponse.json();
-        
-        // KRİTİK KATMAN AYARI: accounts dizisini her türlü sarmaldan kurtarıp alıyoruz
-        let accountsList = [];
-        if (healthRawData.accounts) {
-            accountsList = healthRawData.accounts;
-        } else if (Array.isArray(healthRawData) && healthRawData[0].accounts) {
-            accountsList = healthRawData[0].accounts;
-        } else if (Array.isArray(healthRawData)) {
-            accountsList = healthRawData;
-        }
+        if (!healthResponse.ok) throw new Error('Account health request failed.');
+        const accountsList = extractLateAccounts(await healthResponse.json());
 
         document.querySelectorAll('.platform-connect-btn').forEach(button => {
             const platform = button.dataset.platform;
@@ -1105,33 +1125,38 @@ const renderConnectionStatus = async () => {
                 }
             }
 
-            const liveAccount = accountsList.find(acc => acc.platform === platform);
-            const now = new Date();
-            const isTokenExpired = liveAccount && liveAccount.tokenExpiresAt 
-                                   ? new Date(liveAccount.tokenExpiresAt) < now 
-                                   : false;
+            const connectionState = getPlatformConnectionState(accountsList, platform, state.latePlatformIds[platform]);
 
             button.classList.remove('is-connected', 'needs-reconnect');
             statusTextEl.className = 'connection-status-text';
 
-            if (liveAccount) {
-                if (isTokenExpired) {
-                    button.classList.add('needs-reconnect');
-                    statusTextEl.textContent = 'NEEDS RECONNECT';
-                    statusTextEl.classList.add('warning');
-                } else {
-                    button.classList.add('is-connected');
-                    statusTextEl.textContent = 'CONNECTED';
-                    statusTextEl.classList.add('connected');
-                }
-            } else {
+            if (connectionState === 'reconnect') {
+                button.classList.add('needs-reconnect');
+                statusTextEl.textContent = 'NEEDS RECONNECT';
+                statusTextEl.classList.add('warning');
+            } else if (connectionState === 'connected') {
+                button.classList.add('is-connected');
+                statusTextEl.textContent = 'CONNECTED';
+                statusTextEl.classList.add('connected');
+            } else if (connectionState === 'disconnected') {
                 statusTextEl.textContent = 'NOT CONNECTED';
                 statusTextEl.classList.add('disconnected');
+            } else {
+                statusTextEl.textContent = 'STATUS UNAVAILABLE';
+                statusTextEl.classList.add('warning');
             }
         });
 
-    } catch (error) { 
-        console.error("Status update error:", error); 
+    } catch (error) {
+        document.querySelectorAll(".platform-connect-btn").forEach(button => {
+            button.classList.remove("is-connected", "needs-reconnect");
+            const status = document.getElementById(`status-${button.dataset.platform}`);
+            if (status) {
+                status.className = "connection-status-text warning";
+                status.textContent = "STATUS UNAVAILABLE";
+            }
+        });
+        console.error("Status update error:", error);
     }
 };
 
