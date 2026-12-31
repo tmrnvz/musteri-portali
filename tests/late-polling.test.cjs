@@ -73,7 +73,7 @@ function makeStatusContext(accounts, { profileId = '0123456789abcdef01234567', s
     LATE_GET_STATUS_URL:'https://example.invalid/status',
     console:{error(){}},
     async fetch(url,options) {
-      requests.push({url,body:options.body});
+      requests.push({url,body:options.body,cache:options.cache});
       if(url.endsWith('/status')) return {ok:statusOk,json:async()=>({lateProfileId:profileId,platforms:Object.fromEntries(Object.entries(saved).map(([p,id])=>[p,{id}]))})};
       return {ok:healthOk,json:async()=>({accounts,hasIssues:true,failedPlatforms:['INSTAGRAM']})};
     }
@@ -123,4 +123,24 @@ test('empty successful accounts response correctly shows NOT CONNECTED',async()=
   const f=makeStatusContext([]);
   await f.context.render();
   assert.equal(f.status.instagram.textContent,'NOT CONNECTED');
+});
+
+
+test('connection status GET explicitly bypasses browser cache', async()=>{
+  const f=makeStatusContext([]);
+  await f.context.render();
+  const request=f.requests.find(r=>r.url.endsWith('/status'));
+  assert.equal(request.cache,'no-store');
+});
+
+test('portal entry point versions all three local JavaScript and CSS assets',()=>{
+  const html=fs.readFileSync(path.join(__dirname,'../index.html'),'utf8');
+  const urls=['assets/css/style.css','assets/css/late-styles.css','assets/js/script.js'];
+  const versions=urls.map(url=>{
+    const start=html.indexOf(url+'?v=');
+    assert.notEqual(start,-1);
+    return html.slice(start+url.length+3).split('"')[0];
+  });
+  for(const version of versions) assert.match(version,/^[A-Za-z0-9._-]+$/);
+  assert.equal(new Set(versions).size,1);
 });
