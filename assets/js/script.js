@@ -224,7 +224,7 @@ const getCombinedSpecialInstructions = () => {
 const loadAndInjectForm = async () => {
 if (formContainer.innerHTML.trim() !== "") return true;
 try {
-const response = await fetch('onboarding-form.html');
+const response = await fetch('onboarding-form.html', { cache: 'no-store' });
 if (!response.ok) throw new Error('Could not load the form.');
 const formHtml = await response.text();
 formContainer.innerHTML = formHtml;
@@ -856,7 +856,7 @@ const fetchAndRenderPlatforms = async () => {
     const headers = getAuthHeaders();
     if (!headers) { handleLogout(); return; }
     try {
-        const response = await fetch(GET_PLATFORMS_URL, { headers });
+        const response = await fetch(GET_PLATFORMS_URL, { headers, cache: 'no-store' });
         const data = await response.json();
         let platforms = data.platforms || [];
         if (!platforms.length) {
@@ -1096,7 +1096,7 @@ const renderConnectionStatus = async () => {
     if (!headers) return;
 
     try {
-        const response = await fetch(LATE_GET_STATUS_URL, { method: 'GET', headers: headers });
+        const response = await fetch(LATE_GET_STATUS_URL, { method: 'GET', headers: headers, cache: 'no-store' });
         if (!response.ok) throw new Error('Connection status request failed.');
         const rawData = await response.json();
         const data = Array.isArray(rawData) ? rawData[0] : rawData;
