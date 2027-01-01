@@ -730,6 +730,30 @@ const handleApproveAndPublish = async (postId) => {
             const errorData = await response.json();
             throw new Error(errorData.message || `Approval failed with status: ${response.status}`);
         }
+        // Older workflow versions return an empty body or a simple success response.
+        const rawResult = await response.json().catch(() => ({}));
+        const result = Array.isArray(rawResult) ? (rawResult[0] || {}) : (rawResult || {});
+        if (result.status === 'partial' || result.status === 'failed') {
+            const failed = Array.isArray(result.platformResults)
+                ? result.platformResults.filter(p => p && p.status === 'failed').map(p => String(p.platform || '')).filter(p => ['Instagram', 'Facebook', 'Pinterest', 'Twitter', 'LinkedIn', 'GBP'].includes(p))
+                : [];
+            // Terminal outcome: do not offer a retry of the entire post.
+            reviewContainer.innerHTML = '';
+            const block = document.createElement('div');
+            block.className = 'status-block status-error';
+            const title = document.createElement('h4');
+            title.textContent = result.status === 'partial' ? 'PARTIALLY PUBLISHED' : 'PUBLICATION FAILED';
+            const msg = document.createElement('p');
+            msg.textContent = failed.length ? 'Unsuccessful platforms: ' + failed.join(', ') + '. These platforms will not be retried automatically.' : 'The submission was processed, but some or all platforms could not be published. No automatic retry.';
+            const back = document.createElement('button');
+            back.type = 'button';
+            back.textContent = 'Back to Panel';
+            back.className = 'btn';
+            back.addEventListener('click', () => { resetPostForm(); showCustomerPanel(); });
+            block.append(title, msg, back);
+            reviewContainer.appendChild(block);
+            return;
+        }
         reviewContainer.innerHTML = `
             <div class="status-block status-success">
                 <h4>SUCCESS!</h4>
@@ -757,10 +781,8 @@ const displayReviewInterface = async (postId) => {
     postStatusDiv.innerHTML = `<p class="loading-text">Loading review interface for Post #${postId}...</p>`;
     const authHeaders = getAuthHeaders();
     try {
-        let response = await fetch(`${GET_MANUAL_POST_BY_ID_URL}${postId}`, { method: 'GET', mode: 'cors', credentials: 'omit' });
-        if (!response.ok && authHeaders) {
-            response = await fetch(`${GET_MANUAL_POST_BY_ID_URL}${postId}`, { method: 'GET', mode: 'cors', credentials: 'omit', headers: { ...authHeaders } });
-        }
+        if (!authHeaders) { handleLogout(); return; }
+        const response = await fetch(`${GET_MANUAL_POST_BY_ID_URL}${postId}`, { method: 'GET', mode: 'cors', credentials: 'omit', headers: authHeaders });
         if (!response.ok) throw new Error(`Failed to fetch post details. Server returned ${response.status}`);
         
         const postData = await response.json();
